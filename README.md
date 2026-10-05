@@ -18,7 +18,7 @@ One containerized service (`app`) in `docker-compose.yml`, talking to native Oll
 | Component     | Where            | Role                                              |
 |---------------|------------------|---------------------------------------------------|
 | `app`         | Docker container | FastAPI RAG service (this repo), on port 8000     |
-| Ollama        | Native on host   | LLM (`qwen2.5:7b`) + embeddings (`nomic-embed-text:v1.5`), GPU-accelerated |
+| Ollama        | Native on host   | LLM (`llama3.1:8b`) + embeddings (`nomic-embed-text:v1.5`), GPU-accelerated |
 
 The container reaches the host's Ollama at `http://host.docker.internal:11434`
 (mapped via `extra_hosts: host-gateway`). cognee's databases persist in the
@@ -36,7 +36,7 @@ The container reaches the host's Ollama at `http://host.docker.internal:11434`
 - Pull the two models into native Ollama:
 
   ```bash
-  ollama pull qwen2.5:7b
+  ollama pull llama3.1:8b
   ollama pull nomic-embed-text:v1.5
   ```
 
@@ -116,9 +116,11 @@ overrides them to `host.docker.internal` so the container reaches the host's Oll
   model, update this to match or LanceDB will error. Changing the embedding model also
   requires rebuilding the vector store: `docker compose down -v && docker compose up --build`.
 - **Model choice for cognify:** cognee's `cognify()` needs the LLM to return structured
-  (schema-constrained) output. Small local models vary at this. `qwen2.5:7b` works here;
-  `llama3.1:8b` frequently failed with `SummarizedContent` validation errors. cognee prints
-  a warning for models it considers unvalidated — it's non-fatal and retries internally.
+  (schema-constrained) output, and small local models vary at this. This app uses
+  `llama3.1:8b`; cognee treats it as a validated model. Note that in our testing
+  `llama3.1:8b` sometimes raised `SummarizedContent` validation errors during ingest —
+  cognee retries internally, but if ingestion fails repeatedly, `qwen2.5:7b` is a more
+  reliable alternative for the structured extraction step.
 - `COGNEE_SKIP_CONNECTION_TEST=true` is set in `.env`: native Ollama cold-loads a model
   into VRAM on first call, which can exceed cognee's 30s pre-flight connection-test
   deadline. The real calls work fine, so the pre-flight test is skipped.
