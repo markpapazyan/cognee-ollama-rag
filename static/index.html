@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cognee + Ollama RAG</title>
+  <style>
+    :root { --bg:#f4f6fa; --card:#ffffff; --line:#dfe3ea; --fg:#1b2130; --muted:#5c6678; --accent:#2563eb; --ok:#1a7f37; --err:#d33b3b; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    header { padding:20px 24px; border-bottom:1px solid var(--line); background:var(--card); display:flex; align-items:center; gap:12px; }
+    header h1 { font-size:18px; margin:0; font-weight:600; }
+    .dot { width:9px; height:9px; border-radius:50%; background:var(--muted); }
+    .dot.ok { background:var(--ok); } .dot.err { background:var(--err); }
+    main { max-width:860px; margin:0 auto; padding:24px; display:grid; gap:20px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; box-shadow:0 1px 3px rgba(16,24,40,.06); }
+    .card h2 { margin:0 0 14px; font-size:15px; font-weight:600; }
+    label { display:block; font-size:13px; color:var(--muted); margin:0 0 6px; }
+    textarea, input[type=text], input[type=number] {
+      width:100%; background:#fff; color:var(--fg); border:1px solid var(--line);
+      border-radius:8px; padding:10px 12px; font:inherit; resize:vertical;
+    }
+    textarea:focus, input:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px rgba(37,99,235,.12); }
+    .row { display:flex; gap:12px; align-items:flex-end; }
+    .row > div { flex:1; }
+    .row > div.narrow { flex:0 0 110px; }
+    button {
+      background:var(--accent); color:#fff; border:0; border-radius:8px;
+      padding:10px 18px; font:inherit; font-weight:600; cursor:pointer; margin-top:12px;
+    }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    button.secondary { background:#eef1f6; color:var(--fg); }
+    input[type=file] { color:var(--muted); font-size:13px; }
+    .out { margin-top:14px; white-space:pre-wrap; background:#f7f9fc; border:1px solid var(--line);
+      border-radius:8px; padding:12px 14px; font-size:14px; min-height:20px; }
+    .out:empty { display:none; }
+    .answer { font-size:16px; line-height:1.6; }
+    .ctx { margin-top:12px; }
+    details summary { cursor:pointer; color:var(--muted); font-size:13px; }
+    .ctx pre { white-space:pre-wrap; color:var(--muted); font-size:13px; margin:8px 0 0; }
+    .status { font-size:13px; margin-top:10px; }
+    .status.ok { color:var(--ok); } .status.err { color:var(--err); } .status.busy { color:var(--accent); }
+    .hint { color:var(--muted); font-size:12px; margin-top:4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <span id="healthDot" class="dot"></span>
+    <h1>Cognee + Ollama — Local RAG</h1>
+  </header>
+
+  <main>
+    <!-- QUERY -->
+    <section class="card">
+      <h2>Ask a question</h2>
+      <div class="row">
+        <div>
+          <label for="q">Query</label>
+          <input type="text" id="q" placeholder="What does cognee do?" />
+        </div>
+        <div class="narrow">
+          <label for="topk">top_k</label>
+          <input type="number" id="topk" value="5" min="1" max="50" />
+        </div>
+      </div>
+      <button id="askBtn" onclick="ask()">Ask</button>
+      <div id="askStatus" class="status"></div>
+      <div id="answer" class="out answer"></div>
+      <div id="ctxWrap" class="ctx"></div>
+    </section>
+
+    <!-- INGEST TEXT -->
+    <section class="card">
+      <h2>Ingest text</h2>
+      <label for="text">Paste text to add to the knowledge base</label>
+      <textarea id="text" rows="4" placeholder="Ada Lovelace wrote the first algorithm..."></textarea>
+      <button id="textBtn" onclick="ingestText()">Ingest text</button>
+      <div id="textStatus" class="status"></div>
+    </section>
+
+    <!-- INGEST FILE -->
+    <section class="card">
+      <h2>Ingest a file</h2>
+      <label for="file">Upload a PDF or text file (.pdf, .txt, .md, .json, .csv, .html)</label>
+      <input type="file" id="file" accept=".pdf,.txt,.md,.markdown,.json,.csv,.html,.htm" />
+      <div class="hint">Large PDFs take longer — cognify builds a knowledge graph with many LLM calls.</div>
+      <button id="fileBtn" onclick="ingestFile()">Upload &amp; ingest</button>
+      <div id="fileStatus" class="status"></div>
+    </section>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    async function checkHealth() {
+      try {
+        const r = await fetch("/health");
+        $("healthDot").className = "dot " + (r.ok ? "ok" : "err");
+      } catch { $("healthDot").className = "dot err"; }
+    }
+    checkHealth();
+    setInterval(checkHealth, 15000);
+
+    function setStatus(el, kind, msg) { el.className = "status " + kind; el.textContent = msg; }
+
+    async function ask() {
+      const query = $("q").value.trim();
+      if (!query) return;
+      const btn = $("askBtn");
+      btn.disabled = true;
+      setStatus($("askStatus"), "busy", "Thinking… (first call after idle reloads the model, ~10s)");
+      $("answer").textContent = "";
+      $("ctxWrap").innerHTML = "";
+      try {
+        const r = await fetch("/query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query, top_k: Number($("topk").value) || 5 }),
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.detail || r.statusText);
+        setStatus($("askStatus"), "ok", "");
+        $("answer").textContent = data.answer || "(no answer)";
+        if (data.context_used) {
+          $("ctxWrap").innerHTML =
+            '<details><summary>Context retrieved from cognee</summary><pre></pre></details>';
+          $("ctxWrap").querySelector("pre").textContent = data.context_used;
+        }
+      } catch (e) {
+        setStatus($("askStatus"), "err", "Error: " + e.message);
+      } finally { btn.disabled = false; }
+    }
+
+    async function ingestText() {
+      const text = $("text").value.trim();
+      if (!text) return;
+      const btn = $("textBtn");
+      btn.disabled = true;
+      setStatus($("textStatus"), "busy", "Ingesting & building graph… (~1 min)");
+      try {
+        const r = await fetch("/ingest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.detail || r.statusText);
+        setStatus($("textStatus"), "ok", `Ingested ${data.chars} chars. Ask a question about it now.`);
+        $("text").value = "";
+      } catch (e) {
+        setStatus($("textStatus"), "err", "Error: " + e.message);
+      } finally { btn.disabled = false; }
+    }
+
+    async function ingestFile() {
+      const f = $("file").files[0];
+      if (!f) { setStatus($("fileStatus"), "err", "Choose a file first."); return; }
+      const btn = $("fileBtn");
+      btn.disabled = true;
+      setStatus($("fileStatus"), "busy", `Uploading & ingesting ${f.name}… (may take a few minutes for large PDFs)`);
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        const r = await fetch("/ingest/file", { method: "POST", body: fd });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.detail || r.statusText);
+        setStatus($("fileStatus"), "ok", `Ingested "${data.filename}". Ask a question about it now.`);
+        $("file").value = "";
+      } catch (e) {
+        setStatus($("fileStatus"), "err", "Error: " + e.message);
+      } finally { btn.disabled = false; }
+    }
+
+    // Enter key submits the query
+    $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") ask(); });
+  </script>
+</body>
+</html>

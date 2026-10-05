@@ -1,0 +1,8 @@
+.venv
+__pycache__
+*.pyc
+.cognee_data
+.cognee_system
+.git
+.gitignore
+README.md

@@ -1,0 +1,24 @@
+services:
+  app:
+    build: .
+    container_name: cognee-app
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      # Talk to the native Ollama running on the Windows host (GPU-accelerated).
+      # host.docker.internal resolves to the host from inside the container.
+      LLM_ENDPOINT: http://host.docker.internal:11434
+      EMBEDDING_ENDPOINT: http://host.docker.internal:11434/api/embed
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - cognee_data:/app/.cognee_data
+      - cognee_system:/app/.cognee_system
+    restart: unless-stopped
+
+volumes:
+  cognee_data:
+  cognee_system:
