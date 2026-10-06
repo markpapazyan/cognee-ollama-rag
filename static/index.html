@@ -41,15 +41,40 @@
     .status { font-size:13px; margin-top:10px; }
     .status.ok { color:var(--ok); } .status.err { color:var(--err); } .status.busy { color:var(--accent); }
     .hint { color:var(--muted); font-size:12px; margin-top:4px; }
+    /* tabs */
+    nav.tabs { display:flex; gap:4px; margin-left:auto; }
+    nav.tabs button {
+      margin:0; background:transparent; color:var(--muted); border:1px solid transparent;
+      border-radius:8px; padding:7px 14px; font-weight:600; font-size:14px; cursor:pointer;
+    }
+    nav.tabs button.active { background:#eef1f6; color:var(--fg); border-color:var(--line); }
+    .tab { display:none; }
+    .tab.active { display:grid; gap:20px; }
+    /* graph */
+    .graph-toolbar { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+    .graph-toolbar .meta { color:var(--muted); font-size:13px; }
+    #graphCanvas {
+      height:620px; background:#fbfcfe; border:1px solid var(--line); border-radius:8px; margin-top:12px;
+    }
+    .legend { display:flex; gap:14px; flex-wrap:wrap; margin-top:10px; font-size:12px; color:var(--muted); }
+    .legend span { display:inline-flex; align-items:center; gap:5px; }
+    .legend i { width:11px; height:11px; border-radius:50%; display:inline-block; }
   </style>
+  <script src="https://unpkg.com/vis-network@9.1.9/standalone/umd/vis-network.min.js"></script>
 </head>
 <body>
   <header>
     <span id="healthDot" class="dot"></span>
     <h1>Cognee + Ollama — Local RAG</h1>
+    <nav class="tabs">
+      <button id="tabRagBtn" class="active" onclick="showTab('rag')">RAG</button>
+      <button id="tabGraphBtn" onclick="showTab('graph')">Knowledge Graph</button>
+    </nav>
   </header>
 
   <main>
+    <!-- =================== RAG TAB =================== -->
+    <div id="tab-rag" class="tab active">
     <!-- QUERY -->
     <section class="card">
       <h2>Ask a question</h2>
@@ -87,6 +112,23 @@
       <button id="fileBtn" onclick="ingestFile()">Upload &amp; ingest</button>
       <div id="fileStatus" class="status"></div>
     </section>
+    </div>
+
+    <!-- =================== GRAPH TAB =================== -->
+    <div id="tab-graph" class="tab">
+    <section class="card">
+      <h2>Knowledge graph</h2>
+      <div class="graph-toolbar">
+        <button id="graphBtn" onclick="loadGraph()">Load / refresh graph</button>
+        <label for="maxNodes" style="margin:0">max nodes</label>
+        <input type="number" id="maxNodes" value="250" min="10" max="2000" style="width:90px" />
+        <span id="graphMeta" class="meta"></span>
+      </div>
+      <div id="graphStatus" class="status"></div>
+      <div id="graphCanvas"></div>
+      <div id="graphLegend" class="legend"></div>
+    </section>
+    </div>
   </main>
 
   <script>
@@ -173,6 +215,82 @@
 
     // Enter key submits the query
     $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") ask(); });
+
+    // ---------------- Tabs ----------------
+    let graphLoadedOnce = false;
+    function showTab(name) {
+      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+      $("tab-" + name).classList.add("active");
+      $("tabRagBtn").classList.toggle("active", name === "rag");
+      $("tabGraphBtn").classList.toggle("active", name === "graph");
+      if (name === "graph" && !graphLoadedOnce) { graphLoadedOnce = true; loadGraph(); }
+    }
+
+    // ---------------- Knowledge graph ----------------
+    const PALETTE = ["#2563eb","#16a34a","#db2777","#d97706","#7c3aed","#0891b2","#dc2626","#4b5563"];
+    const typeColors = {};
+    function colorFor(type) {
+      if (!(type in typeColors)) typeColors[type] = PALETTE[Object.keys(typeColors).length % PALETTE.length];
+      return typeColors[type];
+    }
+
+    async function loadGraph() {
+      const btn = $("graphBtn");
+      btn.disabled = true;
+      setStatus($("graphStatus"), "busy", "Loading graph…");
+      $("graphMeta").textContent = "";
+      try {
+        const max = Number($("maxNodes").value) || 250;
+        const r = await fetch("/graph?max_nodes=" + max);
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.detail || r.statusText);
+
+        if (!data.nodes.length) {
+          setStatus($("graphStatus"), "ok", "Graph is empty — ingest some data first.");
+          $("graphCanvas").innerHTML = "";
+          return;
+        }
+        renderGraph(data);
+        setStatus($("graphStatus"), "ok", "");
+        $("graphMeta").textContent =
+          `showing ${data.nodes.length} nodes / ${data.edges.length} edges` +
+          (data.truncated ? ` (truncated from ${data.total_nodes} total)` : "");
+      } catch (e) {
+        setStatus($("graphStatus"), "err", "Error: " + e.message);
+      } finally { btn.disabled = false; }
+    }
+
+    function renderGraph(data) {
+      const nodes = data.nodes.map((n) => ({
+        id: n.id,
+        label: n.label,
+        title: `${n.type}: ${n.label}`,
+        color: { background: colorFor(n.type), border: "#ffffff" },
+        font: { color: "#1b2130", size: 13 },
+      }));
+      const edges = data.edges.map((e) => ({
+        from: e.source, to: e.target, label: e.label,
+        arrows: "to", color: { color: "#b7bfcc" },
+        font: { color: "#8a92a3", size: 10, strokeWidth: 3, strokeColor: "#fff" },
+      }));
+
+      const net = new vis.Network(
+        $("graphCanvas"),
+        { nodes: new vis.DataSet(nodes), edges: new vis.DataSet(edges) },
+        {
+          nodes: { shape: "dot", size: 14, borderWidth: 2 },
+          edges: { smooth: { type: "continuous" }, length: 160 },
+          physics: { stabilization: { iterations: 180 }, barnesHut: { gravitationalConstant: -8000, springLength: 150 } },
+          interaction: { hover: true, tooltipDelay: 120, navigationButtons: true, keyboard: false },
+        }
+      );
+
+      // legend of node types
+      const types = [...new Set(data.nodes.map((n) => n.type))];
+      $("graphLegend").innerHTML = types
+        .map((t) => `<span><i style="background:${colorFor(t)}"></i>${t}</span>`)
+        .join("");
+    }
   </script>
 </body>
 </html>
